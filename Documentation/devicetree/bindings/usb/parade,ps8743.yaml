@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/parade,ps8743.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Parade PS8743 USB Type-C Crosspoint Switch and DisplayPort Mux
+
+maintainers:
+  - Linux USB Mailing List <linux-usb@vger.kernel.org>
+
+properties:
+  compatible:
+    const: parade,ps8743
+
+  reg:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+    description: Chip enable GPIO (active high)
+
+  vcc-supply:
+    description: Power supply (3.3 V)
+
+  mode-switch:
+    description: Flag the port as possible handler of alternate mode switching
+    type: boolean
+
+  orientation-switch:
+    description: Flag the port as possible handler of orientation switching
+    type: boolean
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description:
+      A port node to link the switch to a Type-C controller for the purpose
+      of handling alternate mode muxing and orientation switching.
+
+required:
+  - compatible
+  - reg
+  - mode-switch
+  - orientation-switch
+  - port
+
+allOf:
+  - $ref: usb-switch.yaml#
+  - $ref: usb-switch-ports.yaml#
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        typec-mux@10 {
+            compatible = "parade,ps8743";
+            reg = <0x10>;
+
+            enable-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
+            vcc-supply = <&vreg_3p3>;
+
+            mode-switch;
+            orientation-switch;
+
+            port {
+                ps8743_ep: endpoint {
+                    remote-endpoint = <&typec_controller_mux>;
+                };
+            };
+        };
+    };
+...

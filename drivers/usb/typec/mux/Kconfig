@@ -56,6 +56,18 @@ config TYPEC_MUX_NB7VPQ904M
 	  Say Y or M if your system has a On Semiconductor NB7VPQ904M Type-C
 	  redriver chip found on some devices with a Type-C port.
 
+config TYPEC_MUX_PS8743
+	tristate "Parade PS8743 Type-C crosspoint switch driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Driver for the Parade PS8743 USB Type-C crosspoint switch and
+	  DisplayPort alternate mode mux. It switches the SuperSpeed and
+	  DisplayPort lanes between USB 3.x, 2-lane DisplayPort with USB 3.x
+	  and 4-lane DisplayPort modes, and flips the lanes for a reversed
+	  plug orientation.
+	  If compiled as a module, the module will be named ps8743.
+
 config TYPEC_MUX_PS883X
 	tristate "Parade PS883x Type-C retimer driver"
 	depends on I2C
