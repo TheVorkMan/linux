@@ -88,6 +88,19 @@ config TYPEC_HD3SS3220
 	  If you choose to build this driver as a dynamically linked module, the
 	  module will be called hd3ss3220.ko.
 
+config TYPEC_S2MM005
+	tristate "Samsung S2MM005 USB Type-C controller driver"
+	depends on I2C && OF && POWER_SUPPLY
+	help
+	  Driver for the Samsung S2MM005 USB Type-C and Power Delivery
+	  controller. The controller firmware runs the Type-C and PD policy
+	  engines; the driver reports attachment and roles, controls the 5 V
+	  source switch, selects a fixed USB PD sink contract through the
+	  controller mailbox and handles DisplayPort alternate mode with an
+	  external Type-C mux.
+
+	  If built as a module, the module will be called samsung-s2mm005.
+
 config TYPEC_STUSB160X
 	tristate "STMicroelectronics STUSB160x Type-C controller driver"
 	depends on USB_ROLE_SWITCH || !USB_ROLE_SWITCH

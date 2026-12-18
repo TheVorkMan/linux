@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/samsung,s2mm005.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MM005 USB Type-C and Power Delivery controller
+
+maintainers:
+  - Linux USB Mailing List <linux-usb@vger.kernel.org>
+
+description: |
+  The S2MM005 is an I2C USB Type-C and USB Power Delivery controller. Its
+  firmware runs the Type-C and PD policy engines. The driver polls the
+  controller, reports Type-C roles and orientation, controls the 5 V source
+  switch, selects a USB PD sink contract through the controller mailbox and
+  drives DisplayPort alternate mode together with an external Type-C mux.
+
+properties:
+  compatible:
+    const: samsung,s2mm005
+
+  reg:
+    maxItems: 1
+
+  vbus-gpios:
+    description:
+      GPIO that enables the 5 V VBUS source output for this port (active high).
+    maxItems: 1
+
+  orientation-gpios:
+    description:
+      GPIO that reports the Type-C plug orientation (high = normal,
+      low = flipped). Usually driven by the companion MUIC.
+    maxItems: 1
+
+  samsung,muic-address:
+    description:
+      I2C address of the companion SM5508 MUIC on the same bus. When present,
+      its interrupt registers 0x03 and 0x04 are read to acknowledge the MUIC,
+      then the PD controller interrupt is cleared.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 127
+
+  samsung,dp-altmode:
+    description:
+      Enable DisplayPort alternate mode handling for this port. Do not set
+      on ports without DisplayPort lanes.
+    type: boolean
+
+  connector:
+    type: object
+    $ref: /schemas/connector/usb-connector.yaml#
+    unevaluatedProperties: false
+    description:
+      Type-C connector node. Its graph endpoint links to the Type-C mux and
+      orientation switch used for alternate mode and plug orientation routing.
+
+required:
+  - compatible
+  - reg
+  - connector
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        typec-mux@10 {
+            compatible = "parade,ps8743";
+            reg = <0x10>;
+            mode-switch;
+            orientation-switch;
+
+            port {
+                ps8743_ep: endpoint {
+                    remote-endpoint = <&s2mm005_ep>;
+                };
+            };
+        };
+
+        typec@33 {
+            compatible = "samsung,s2mm005";
+            reg = <0x33>;
+            vbus-gpios = <&pm6150_gpio 7 GPIO_ACTIVE_HIGH>;
+            orientation-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+            samsung,muic-address = <0x14>;
+            samsung,dp-altmode;
+
+            connector {
+                compatible = "usb-c-connector";
+                label = "USB-C";
+                power-role = "dual";
+                data-role = "dual";
+                try-power-role = "sink";
+
+                port {
+                    s2mm005_ep: endpoint {
+                        remote-endpoint = <&ps8743_ep>;
+                    };
+                };
+            };
+        };
+    };
+...
