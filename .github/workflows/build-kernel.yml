@@ -1,0 +1,309 @@
+name: Build Book Go kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      lto:
+        description: "LTO mode"
+        required: true
+        default: "ThinLTO"
+        type: choice
+        options:
+          - ThinLTO
+          - NoLTO
+          - FullLTO
+  push:
+    tags:
+      - "kernel-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bookgo-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ALARM_CONFIG_COMMIT: 0bff6f4ea3c3a1fe47c7aac8bae4c791f5c5a1f3
+  ALARM_CONFIG_SHA256: 14dea66681c7532578e5e0d6c585e5c053aca331424def6fdd0acd8550a467a7
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    env:
+      LTO_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.lto || 'ThinLTO' }}
+      LOCALVERSION: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve build variables
+        id: vars
+        run: |
+          set -euo pipefail
+          case "${LTO_MODE,,}" in
+            thinlto|thin)
+              target_lto="ThinLTO"
+              lto_slug="thin"
+              swap_gb="8"
+              ;;
+            fulllto|full)
+              target_lto="FullLTO"
+              lto_slug="full"
+              swap_gb="16"
+              ;;
+            nolto|none|no|off)
+              target_lto="NoLTO"
+              lto_slug="nolto"
+              swap_gb="4"
+              ;;
+            *)
+              echo "::error::Unknown LTO mode: ${LTO_MODE}"
+              exit 1
+              ;;
+          esac
+
+          kernel_version="$(make -s kernelversion)"
+          config_hash="$(printf '%s\n%s\n' "${ALARM_CONFIG_COMMIT}" "${ALARM_CONFIG_SHA256}" | sha256sum | awk '{print $1}')"
+          cache_prefix="bookgo-kernel-${{ runner.os }}-${{ runner.arch }}-${kernel_version}-${lto_slug}-${config_hash}-${{ github.sha }}"
+          cache_key="${cache_prefix}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+          {
+            echo "target_lto=${target_lto}"
+            echo "lto_slug=${lto_slug}"
+            echo "swap_gb=${swap_gb}"
+            echo "kernel_version=${kernel_version}"
+            echo "cache_prefix=${cache_prefix}"
+            echo "cache_key=${cache_key}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Kernel: ${kernel_version}, LTO: ${target_lto}, swap: ${swap_gb}G"
+          echo "Cache prefix: ${cache_prefix}"
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /opt/microsoft
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build toolchain
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison ca-certificates clang curl device-tree-compiler dwarves \
+            flex git kmod libelf-dev libssl-dev lld llvm patch python3 xz-utils zstd
+          sudo apt-get clean
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
+          make --version | head -n 1
+
+      - name: Restore build-tree cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build
+          key: ${{ steps.vars.outputs.cache_key }}
+          restore-keys: |
+            ${{ steps.vars.outputs.cache_prefix }}-
+
+      - name: Set up swap
+        env:
+          WANT_SWAP_GB: ${{ steps.vars.outputs.swap_gb }}
+        run: |
+          set -euo pipefail
+          swap_gb="${WANT_SWAP_GB}"
+          avail_gb="$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')"
+          if ! [[ "$avail_gb" =~ ^[0-9]+$ ]]; then
+            avail_gb=0
+          fi
+          max_gb=$((avail_gb - 8))
+          if [ "$swap_gb" -gt 0 ]; then
+            if [ "$max_gb" -lt 2 ]; then
+              echo "::warning::Only ${avail_gb}G free on /; skipping swap"
+              swap_gb=0
+            elif [ "$swap_gb" -gt "$max_gb" ]; then
+              echo "::warning::Capping swap ${swap_gb}G -> ${max_gb}G (available ${avail_gb}G)"
+              swap_gb="$max_gb"
+            fi
+          fi
+          if [ "$swap_gb" -gt 0 ]; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+            sudo fallocate -l "${swap_gb}G" /swapfile \
+              || sudo dd if=/dev/zero of=/swapfile bs=1M count=$((swap_gb * 1024)) status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+          swapon --show || true
+          free -h
+          df -h /
+
+      - name: Prepare kernel config
+        env:
+          TARGET_LTO: ${{ steps.vars.outputs.target_lto }}
+          LTO_SLUG: ${{ steps.vars.outputs.lto_slug }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          curl -fsSL --retry 3 -o build/config.base \
+            "https://raw.githubusercontent.com/archlinuxarm/PKGBUILDs/${ALARM_CONFIG_COMMIT}/core/linux-aarch64/config"
+          printf '%s  %s\n' "$ALARM_CONFIG_SHA256" "build/config.base" | sha256sum -c -
+          cat > build/config.fragment <<'EOF'
+          CONFIG_TYPEC=y
+          CONFIG_TYPEC_TCPM=y
+          CONFIG_TYPEC_DP_ALTMODE=y
+          CONFIG_TYPEC_MUX_PS8743=m
+          CONFIG_TYPEC_S2MM005=m
+          CONFIG_CHARGER_BQ25710=m
+          EOF
+          cp build/config.base build/.config
+          KCONFIG_CONFIG=build/.config scripts/kconfig/merge_config.sh -m build/.config build/config.fragment
+          scripts/config --file build/.config --set-str LOCALVERSION "-bookgo-${LTO_SLUG}"
+          scripts/config --file build/.config --enable DEBUG_INFO_NONE \
+            --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES
+          case "$TARGET_LTO" in
+            ThinLTO)
+              scripts/config --file build/.config --disable LTO_NONE --enable LTO_CLANG \
+                --enable LTO_CLANG_THIN --disable LTO_CLANG_FULL
+              ;;
+            FullLTO)
+              scripts/config --file build/.config --disable LTO_NONE --enable LTO_CLANG \
+                --disable LTO_CLANG_THIN --enable LTO_CLANG_FULL
+              ;;
+            NoLTO)
+              scripts/config --file build/.config --enable LTO_NONE --disable LTO_CLANG \
+                --disable LTO_CLANG_THIN --disable LTO_CLANG_FULL
+              ;;
+          esac
+          make ARCH=arm64 LLVM=1 O=build olddefconfig
+
+          require_y() {
+            grep -qx "CONFIG_${1}=y" build/.config || {
+              echo "CONFIG_${1}=y is missing after olddefconfig" >&2
+              exit 1
+            }
+          }
+          require_m() {
+            grep -qx "CONFIG_${1}=m" build/.config || {
+              echo "CONFIG_${1}=m is missing after olddefconfig" >&2
+              exit 1
+            }
+          }
+
+          require_y TYPEC
+          require_y TYPEC_TCPM
+          require_y TYPEC_DP_ALTMODE
+          require_m TYPEC_MUX_PS8743
+          require_m TYPEC_S2MM005
+          require_m CHARGER_BQ25710
+
+          if [ "$TARGET_LTO" = "NoLTO" ]; then
+            require_y LTO_NONE
+          else
+            require_y LTO_CLANG
+            require_y CC_IS_CLANG
+            if [ "$TARGET_LTO" = "ThinLTO" ]; then
+              require_y LTO_CLANG_THIN
+            else
+              require_y LTO_CLANG_FULL
+            fi
+          fi
+
+      - name: Build kernel
+        id: build
+        env:
+          TARGET_LTO: ${{ steps.vars.outputs.target_lto }}
+          KERNEL_VERSION: ${{ steps.vars.outputs.kernel_version }}
+        run: |
+          set -euo pipefail
+          jobs="$(nproc)"
+          echo "Building Linux ${KERNEL_VERSION} (${TARGET_LTO}) with ${jobs} job(s)"
+          make O=build ARCH=arm64 LLVM=1 -j"${jobs}" Image Image.gz modules
+
+          kernel_release="$(make -s ARCH=arm64 LLVM=1 O=build kernelrelease)"
+          echo "Kernel release: ${kernel_release}"
+
+          stage="$(pwd)/out-stage"
+          rm -rf out "$stage"
+          mkdir -p out "$stage"
+          install -Dm644 build/arch/arm64/boot/Image "$stage/boot/Image"
+          install -Dm644 build/arch/arm64/boot/Image.gz "$stage/boot/Image.gz"
+          make O=build ARCH=arm64 LLVM=1 \
+            INSTALL_MOD_PATH="$stage/usr" INSTALL_MOD_STRIP=1 modules_install
+
+          moddir="$stage/usr/lib/modules/${kernel_release}"
+          rm -f "$moddir/build" "$moddir/source"
+          for mod in ps8743.ko samsung-s2mm005.ko bq25710_charger.ko; do
+            found="$(find "$moddir" -type f -name "${mod}*" -print -quit)"
+            if [ -z "$found" ]; then
+              echo "Module ${mod} was not installed into ${moddir}" >&2
+              exit 1
+            fi
+            echo "Included module: ${found#"$stage"/}"
+          done
+
+          meta="out/bookgo-linux-${kernel_release}.txt"
+          {
+            echo "kernel_release=${kernel_release}"
+            echo "kernel_version=${KERNEL_VERSION}"
+            echo "lto_mode=${TARGET_LTO}"
+            echo "compiler=$(sed -n 's/^CONFIG_CC_VERSION_TEXT="\(.*\)"$/\1/p' build/.config | head -n 1)"
+            echo "modules_dir=usr/lib/modules/${kernel_release}"
+            echo "source_commit=${GITHUB_SHA:-local}"
+          } > "$meta"
+
+          archive_name="bookgo-linux-${kernel_release}.tar.zst"
+          tar -C "$stage" --owner=0 --group=0 --numeric-owner \
+            -I "zstd -T0 -10" -cf "out/${archive_name}" boot usr
+          rm -rf "$stage"
+          (cd out && sha256sum "$archive_name" > SHA256SUMS)
+
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            {
+              echo "kernel_release=${kernel_release}"
+              echo "archive_name=${archive_name}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "Artifact: out/${archive_name}"
+          cat out/SHA256SUMS
+
+      - name: Publish build summary
+        env:
+          KERNEL_VERSION: ${{ steps.vars.outputs.kernel_version }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Book Go kernel ${KERNEL_VERSION} (${LTO_MODE})"
+            echo
+            echo '```'
+            cat out/bookgo-linux-*.txt
+            cat out/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: bookgo-linux-${{ steps.vars.outputs.kernel_version }}-${{ steps.vars.outputs.lto_slug }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Save build-tree cache
+        uses: actions/cache/save@v6
+        with:
+          path: build
+          key: ${{ steps.vars.outputs.cache_key }}
