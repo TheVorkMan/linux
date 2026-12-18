@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/ti,bq25710.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Texas Instruments BQ25710 Battery Charger
+
+maintainers:
+  - Galaxy Book Go Linux port <bookgo@example.org>
+
+description:
+  The BQ25710 is a SMBus Narrow VDC buck-boost battery charge controller.
+  The driver exposes charger status, ADC measurements and charge limits, and
+  keeps the 175 s watchdog from stopping charging. It monitors the battery
+  referenced by monitored-battery. Charge voltage and current follow the
+  gauge requests capped by the device tree values, and charging stops when
+  the battery is full, its temperature is outside the configured range, or
+  the gauge requests no current or an out-of-range voltage.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: ti,bq25710
+
+  reg:
+    maxItems: 1
+
+  monitored-battery:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The SBS battery monitored by this charger. The driver reads its presence,
+      full-charge state, temperature and charge requests.
+
+  ti,charge-voltage-microvolt:
+    description:
+      Maximum charge voltage. This is the initial cap and the upper limit for
+      constant_charge_voltage writes; the applied voltage is the smaller of
+      the battery request and the cap. The value is rounded down to the 8 mV
+      register step.
+    minimum: 1024000
+    maximum: 19200000
+    default: 8760000
+
+  ti,charge-current-microamp:
+    description:
+      Maximum charge current. This is the initial cap and the upper limit for
+      constant_charge_current writes; the applied current is the smaller of
+      the battery request and the cap. The value is rounded down to the 64 mA
+      register step. Zero disables charging.
+    minimum: 0
+    maximum: 8128000
+    default: 2048000
+
+  ti,charge-temp-min-celsius:
+    description:
+      Minimum battery temperature for charging, in degrees Celsius. Charging
+      stops below this temperature.
+    minimum: 0
+    maximum: 100
+    default: 0
+
+  ti,charge-temp-max-celsius:
+    description:
+      Maximum battery temperature for charging, in degrees Celsius. Charging
+      stops above this temperature.
+    minimum: 0
+    maximum: 100
+    default: 45
+
+required:
+  - compatible
+  - reg
+  - monitored-battery
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        battery: battery@b {
+            compatible = "sbs,sbs-battery";
+            reg = <0x0b>;
+        };
+
+        charger@9 {
+            compatible = "ti,bq25710";
+            reg = <0x9>;
+            monitored-battery = <&battery>;
+            ti,charge-voltage-microvolt = <8760000>;
+            ti,charge-current-microamp = <2048000>;
+            ti,charge-temp-min-celsius = <0>;
+            ti,charge-temp-max-celsius = <45>;
+        };
+    };

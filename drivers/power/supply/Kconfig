@@ -822,6 +822,16 @@ config CHARGER_BQ257XX
 	  Say Y to enable support for the TI BQ257XX family of battery
 	  charging integrated circuits.
 
+config CHARGER_BQ25710
+	tristate "TI BQ25710 battery charger driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to enable support for the TI BQ25710 SMBus buck-boost
+	  battery charger used on the Samsung Galaxy Book Go and similar boards.
+	  This is a standalone driver for the BQ25710 and is separate from the
+	  BQ257XX MFD driver used for other BQ257xx chips.
+
 config CHARGER_BQ25890
 	tristate "TI BQ25890 battery charger driver"
 	depends on I2C
